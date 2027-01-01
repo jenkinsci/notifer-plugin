@@ -29,12 +29,12 @@
         <connection>scm:git:https://github.com/jenkinsci/notifer-plugin.git</connection>
         <developerConnection>scm:git:git@github.com:jenkinsci/notifer-plugin.git</developerConnection>
         <url>https://github.com/jenkinsci/notifer-plugin</url>
-        <tag>HEAD</tag>
+        <tag>notifer-1.0.1</tag>
     </scm>
 
     <properties>
         <revision>1.0.1</revision>
-        <changelist>-SNAPSHOT</changelist>
+        <changelist></changelist>
         <jenkins.baseline>2.555</jenkins.baseline>
         <jenkins.version>${jenkins.baseline}.3</jenkins.version>
         <ban-junit4-imports.skip>false</ban-junit4-imports.skip>
