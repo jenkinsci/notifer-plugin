@@ -2,6 +2,7 @@ package io.notifer.jenkins;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonParseException;
 import hudson.ProxyConfiguration;
 import jenkins.model.Jenkins;
 
@@ -31,6 +32,9 @@ public class NotiferClient implements Serializable {
     /** Notifer API base URL */
     public static final String API_URL = "https://app.notifer.io";
 
+    /** Address used instead of API_URL in tests */
+    static String baseUrl = API_URL;
+
     private final String token;
 
     /**
@@ -48,7 +52,7 @@ public class NotiferClient implements Serializable {
      * @param topic    Topic name
      * @param message  Message content
      * @param title    Optional title (can be null)
-     * @param priority Priority 1-5 (default 3)
+     * @param priority Priority from 1 (most important) to 5
      * @param tags     Optional list of tags (can be null or empty)
      * @return Response from the server
      * @throws NotiferException if the request fails
@@ -56,7 +60,7 @@ public class NotiferClient implements Serializable {
     public NotiferResponse send(String topic, String message, String title, int priority, List<String> tags)
             throws NotiferException {
 
-        String url = API_URL + "/" + topic;
+        String url = baseUrl + "/" + topic;
         Map<String, Object> payload = buildPayload(message, title, priority, tags);
 
         LOGGER.log(Level.FINE, "Sending notification to {0}", url);
@@ -78,13 +82,16 @@ public class NotiferClient implements Serializable {
 
             if (statusCode >= 200 && statusCode < 300) {
                 LOGGER.log(Level.FINE, "Notification sent successfully: {0}", responseBody);
-                return GSON.fromJson(responseBody, NotiferResponse.class);
+                NotiferResponse parsed = GSON.fromJson(responseBody, NotiferResponse.class);
+                return parsed != null ? parsed : new NotiferResponse();
             } else {
                 String errorMessage = String.format("Notifer API returned status %d: %s", statusCode, responseBody);
                 LOGGER.log(Level.WARNING, errorMessage);
                 throw new NotiferException(errorMessage, statusCode);
             }
 
+        } catch (JsonParseException e) {
+            throw new NotiferException("Notifer API returned an unexpected response", e);
         } catch (IOException | InterruptedException e) {
             String errorMessage = "Failed to send notification: " + e.getMessage();
             LOGGER.log(Level.SEVERE, errorMessage, e);
@@ -177,6 +184,10 @@ public class NotiferClient implements Serializable {
     public static class NotiferException extends Exception {
         private static final long serialVersionUID = 1L;
         private final int statusCode;
+
+        public NotiferException(String message) {
+            this(message, -1);
+        }
 
         public NotiferException(String message, int statusCode) {
             super(message);

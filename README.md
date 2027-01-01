@@ -31,7 +31,7 @@ Send notifications to [Notifer](https://notifer.io) topics from Jenkins pipeline
 ### 1. Create a Topic Access Token in Notifer
 
 1. Go to your topic in [Notifer](https://app.notifer.io)
-2. Open **Access Tokens**
+2. Open **Topic settings** > **Access tokens**
 3. Create a token with **Write** or **Read/Write** access
 4. Copy the token (starts with `tk_`)
 
@@ -76,7 +76,7 @@ pipeline {
                 credentialsId: 'notifer-my-topic',
                 topic: 'ci-builds',
                 message: 'Build #${BUILD_NUMBER} succeeded',
-                priority: 2
+                priority: 4
             )
         }
         failure {
@@ -84,7 +84,7 @@ pipeline {
                 credentialsId: 'notifer-my-topic',
                 topic: 'ci-builds',
                 message: 'Build #${BUILD_NUMBER} FAILED!',
-                priority: 5,
+                priority: 1,
                 tags: 'failure, urgent'
             )
         }
@@ -107,11 +107,13 @@ node {
             message: 'Build successful: ${JOB_NAME} #${BUILD_NUMBER}'
         )
     } catch (Exception e) {
+        // Jenkins sets the result only after the script ends, so set it here.
+        // Otherwise the notification says RUNNING and has the default priority.
+        currentBuild.result = 'FAILURE'
         notifer(
             credentialsId: 'notifer-my-topic',
             topic: 'ci-builds',
-            message: 'Build failed: ${JOB_NAME}',
-            priority: 5
+            message: 'Build failed: ${JOB_NAME}'
         )
         throw e
     }
@@ -133,9 +135,9 @@ node {
 | `topic` | String | **Yes** | - | Topic name to send notification to |
 | `message` | String | No | Auto | Notification message (use `${VAR}` for env vars). Auto-generated if empty. |
 | `title` | String | No | Auto | Optional message title. Auto-generated if empty. |
-| `priority` | int | No | 0 (auto) | 0=auto (based on result), 1-5=manual |
+| `priority` | int | No | 0 (auto) | 0=auto (based on result), or 1 (most important) to 5. See [Priority](#priority). |
 | `tags` | String | No | - | Comma-separated tags (max 5) |
-| `failOnError` | boolean | No | false | Fail build if notification fails |
+| `failOnError` | boolean | No | false | Fail the build if the notification cannot be sent, also when the credentials or topic name are wrong |
 
 ## Post-Build Action Parameters
 
@@ -145,12 +147,33 @@ node {
 | `topic` | String | **Yes** | - | Topic name |
 | `message` | String | No | Auto | Custom message (auto-generated if empty) |
 | `title` | String | No | Auto | Custom title (auto-generated if empty) |
-| `priority` | int | No | Auto | 0=auto, 1-5=manual |
+| `priority` | int | No | Auto | 0=auto (based on result), or 1 (most important) to 5. See [Priority](#priority). |
 | `tags` | String | No | - | Comma-separated tags |
 | `notifySuccess` | boolean | No | true | Notify on success |
 | `notifyFailure` | boolean | No | true | Notify on failure |
 | `notifyUnstable` | boolean | No | true | Notify on unstable |
 | `notifyAborted` | boolean | No | false | Notify on aborted |
+
+## Priority
+
+In Notifer **1 is the most important priority and 5 the least**. With `priority: 0`, or without it, the plugin chooses it from the build result:
+
+| Build result | Priority |
+|--------------|----------|
+| Failure | 2 (High) |
+| Unstable, aborted, or not known yet | 3 (Default) |
+| Success | 4 (Low) |
+
+Version 1.0.0 used the opposite scale. If you set `priority: 5` by hand for failed builds, change it to `1`. Automatic priorities need no change.
+
+## Result of the Step
+
+The `notifer` step returns a map with `id`, `topic` and `priority` of the message, or `null` if it was not sent:
+
+```groovy
+def sent = notifer(credentialsId: 'notifer-my-topic', topic: 'ci-builds', message: 'Deploy started')
+echo "Message: ${sent?.id}"
+```
 
 ## Environment Variables
 
@@ -170,10 +193,12 @@ The following variables are available in messages:
 // Use single quotes for env variable substitution by the plugin
 notifer(
     credentialsId: 'notifer-ci',
-    topic: 'builds-${BRANCH_NAME}',
-    message: 'Deployed to ${BRANCH_NAME}'
+    topic: 'builds-${DEPLOY_ENV}',
+    message: 'Deployed to ${DEPLOY_ENV}'
 )
 ```
+
+The topic must exist, and its name can have only letters, digits and hyphens. A branch name such as `feature/login` is not a valid part of it.
 
 ### With Test Results
 
@@ -185,7 +210,7 @@ script {
         credentialsId: 'notifer-ci',
         topic: 'ci-builds',
         message: "Build Report:\n- Tests: ${testResults.totalCount}\n- Passed: ${testResults.passCount}\n- Failed: ${testResults.failCount}",
-        priority: testResults.failCount > 0 ? 4 : 2
+        priority: testResults.failCount > 0 ? 2 : 4
     )
 }
 ```

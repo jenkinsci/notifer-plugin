@@ -22,10 +22,8 @@ import org.kohsuke.stapler.DataBoundSetter;
 import org.kohsuke.stapler.QueryParameter;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
-import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.io.IOException;
 import java.io.PrintStream;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
@@ -174,67 +172,12 @@ public class NotiferNotifier extends Notifier implements SimpleBuildStep {
             return;
         }
 
-        // Get token from credentials
-        String token = getTokenFromCredentials(credentialsId, run.getParent());
-        if (token == null || token.isEmpty()) {
-            logger.println("[Notifer] ERROR: Could not retrieve token from credentials: " + credentialsId);
-            return;
-        }
-
-        // Expand topic
-        String resolvedTopic = envVars.expand(topic);
-
-        // Build default message if not provided
-        String resolvedMessage = message;
-        if (resolvedMessage == null || resolvedMessage.isEmpty()) {
-            resolvedMessage = buildDefaultMessage(run, result);
-        } else {
-            resolvedMessage = envVars.expand(resolvedMessage);
-        }
-
-        // Build default title if not provided
-        String resolvedTitle = title;
-        if (resolvedTitle == null || resolvedTitle.isEmpty()) {
-            resolvedTitle = buildDefaultTitle(run, result);
-        } else {
-            resolvedTitle = envVars.expand(resolvedTitle);
-        }
-
-        // Determine priority based on result if using auto (0)
-        int resolvedPriority = priority > 0 ? priority : getPriorityForResult(result);
-
-        // Parse tags
-        List<String> tagList = parseTags(tags, result, envVars);
-
-        logger.println("[Notifer] Sending notification to topic: " + resolvedTopic);
-        logger.println("[Notifer] Message: " + resolvedMessage.replace("\n", "\\n").replace("\r", "\\r"));
-
         try {
-            NotiferClient client = new NotiferClient(token);
-            NotiferClient.NotiferResponse response = client.send(
-                    resolvedTopic, resolvedMessage, resolvedTitle, resolvedPriority, tagList
-            );
-            logger.println("[Notifer] Notification sent successfully. ID: " + response.getId());
-
+            BuildNotification.send(
+                    run, envVars, listener, credentialsId, topic, message, title, priority, tags);
         } catch (NotiferClient.NotiferException e) {
             logger.println("[Notifer] Failed to send notification: " + e.getMessage());
         }
-    }
-
-    private String getTokenFromCredentials(String credentialsId, Item item) {
-        StringCredentials credentials = CredentialsMatchers.firstOrNull(
-                CredentialsProvider.lookupCredentials(
-                        StringCredentials.class,
-                        item,
-                        item instanceof hudson.model.Queue.Task
-                                ? ((hudson.model.Queue.Task) item).getDefaultAuthentication()
-                                : ACL.SYSTEM,
-                        Collections.emptyList()
-                ),
-                CredentialsMatchers.withId(credentialsId)
-        );
-
-        return credentials != null ? credentials.getSecret().getPlainText() : null;
     }
 
     private boolean shouldNotify(Result result) {
@@ -254,68 +197,6 @@ public class NotiferNotifier extends Notifier implements SimpleBuildStep {
             return notifyAborted;
         }
         return true;
-    }
-
-    @SuppressFBWarnings(value = "VA_FORMAT_STRING_USES_NEWLINE",
-            justification = "Intentional \\n for notification message format, not console output")
-    private String buildDefaultMessage(Run<?, ?> run, Result result) {
-        String jobName = run.getParent().getFullDisplayName();
-        int buildNumber = run.getNumber();
-        String status = result != null ? result.toString() : "RUNNING";
-        String url = Jenkins.get().getRootUrl() + run.getUrl();
-
-        return String.format("Build #%d %s\nJob: %s\nDetails: %s",
-                buildNumber, status, jobName, url);
-    }
-
-    private String buildDefaultTitle(Run<?, ?> run, Result result) {
-        String jobName = run.getParent().getDisplayName();
-        String status = result != null ? result.toString() : "RUNNING";
-        return String.format("[%s] %s #%d", status, jobName, run.getNumber());
-    }
-
-    private int getPriorityForResult(Result result) {
-        if (result == null || result == Result.SUCCESS) {
-            return 2; // Low priority for success
-        }
-        if (result == Result.UNSTABLE) {
-            return 3; // Medium for unstable
-        }
-        if (result == Result.FAILURE) {
-            return 5; // High for failure
-        }
-        return 3;
-    }
-
-    private List<String> parseTags(String tagsString, Result result, EnvVars envVars) {
-        List<String> tagList = new ArrayList<>();
-
-        // Add result as tag
-        if (result != null) {
-            tagList.add(result.toString().toLowerCase());
-        }
-
-        // Add jenkins tag
-        tagList.add("jenkins");
-
-        // Parse custom tags
-        if (tagsString != null && !tagsString.isEmpty()) {
-            String expanded = envVars.expand(tagsString);
-            String[] parts = expanded.split("[,\\s]+");
-            for (String part : parts) {
-                String trimmed = part.trim();
-                if (!trimmed.isEmpty() && tagList.size() < 5) {
-                    tagList.add(trimmed);
-                }
-            }
-        }
-
-        // Limit to 5 tags
-        if (tagList.size() > 5) {
-            tagList = tagList.subList(0, 5);
-        }
-
-        return tagList;
     }
 
     /**
@@ -351,14 +232,7 @@ public class NotiferNotifier extends Notifier implements SimpleBuildStep {
          */
         @POST
         public ListBoxModel doFillPriorityItems() {
-            ListBoxModel items = new ListBoxModel();
-            items.add("Auto (based on result)", "0");
-            items.add("1 - Minimum", "1");
-            items.add("2 - Low", "2");
-            items.add("3 - Default", "3");
-            items.add("4 - High", "4");
-            items.add("5 - Maximum", "5");
-            return items;
+            return BuildNotification.priorityItems();
         }
 
         /**
@@ -386,8 +260,8 @@ public class NotiferNotifier extends Notifier implements SimpleBuildStep {
                     .includeEmptyValue()
                     .includeMatchingAs(
                             item instanceof hudson.model.Queue.Task
-                                    ? ((hudson.model.Queue.Task) item).getDefaultAuthentication()
-                                    : ACL.SYSTEM,
+                                    ? ((hudson.model.Queue.Task) item).getDefaultAuthentication2()
+                                    : ACL.SYSTEM2,
                             item,
                             StringCredentials.class,
                             Collections.emptyList(),
