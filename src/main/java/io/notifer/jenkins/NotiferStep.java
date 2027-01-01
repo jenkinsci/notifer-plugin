@@ -3,10 +3,10 @@ package io.notifer.jenkins;
 import com.cloudbees.plugins.credentials.CredentialsMatchers;
 import com.cloudbees.plugins.credentials.CredentialsProvider;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
+import hudson.AbortException;
 import hudson.EnvVars;
 import hudson.Extension;
 import hudson.model.Item;
-import hudson.model.Result;
 import hudson.model.Run;
 import hudson.model.TaskListener;
 import hudson.security.ACL;
@@ -23,7 +23,6 @@ import org.kohsuke.stapler.verb.POST;
 
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
-import java.io.PrintStream;
 import java.io.Serializable;
 import java.util.*;
 
@@ -148,7 +147,7 @@ public class NotiferStep extends Step implements Serializable {
      */
     @SuppressFBWarnings(value = "SE_TRANSIENT_FIELD_NOT_RESTORED",
             justification = "Step execution is synchronous and completes immediately, no serialization needed")
-    private static class NotiferStepExecution extends SynchronousNonBlockingStepExecution<NotiferClient.NotiferResponse> {
+    private static class NotiferStepExecution extends SynchronousNonBlockingStepExecution<Map<String, Object>> {
         private static final long serialVersionUID = 1L;
 
         private final transient NotiferStep step;
@@ -158,142 +157,34 @@ public class NotiferStep extends Step implements Serializable {
             this.step = step;
         }
 
+        /** Returns a plain map, because the Pipeline sandbox blocks getters of plugin classes. */
         @Override
-        protected NotiferClient.NotiferResponse run() throws Exception {
+        protected Map<String, Object> run() throws Exception {
             TaskListener listener = getContext().get(TaskListener.class);
-            Run<?, ?> run = getContext().get(Run.class);
-            EnvVars envVars = getContext().get(EnvVars.class);
-            PrintStream logger = listener.getLogger();
-            Result result = run.getResult();
-
-            // Get token from credentials
-            String token = getTokenFromCredentials(step.credentialsId, run.getParent());
-            if (token == null || token.isEmpty()) {
-                throw new IllegalArgumentException("Could not retrieve token from credentials: " + step.credentialsId);
-            }
-
-            // Expand environment variables
-            String topic = envVars.expand(step.topic);
-
-            // Build default message if not provided
-            String message = step.message;
-            if (message == null || message.isEmpty()) {
-                message = buildDefaultMessage(run, result);
-            } else {
-                message = envVars.expand(message);
-            }
-
-            // Build default title if not provided
-            String title = step.title;
-            if (title == null || title.isEmpty()) {
-                title = buildDefaultTitle(run, result);
-            } else {
-                title = envVars.expand(title);
-            }
-
-            // Determine priority based on result if using auto (0)
-            int priority = step.priority > 0 ? step.priority : getPriorityForResult(result);
-
-            // Parse tags from comma-separated string
-            List<String> tags = parseTags(step.tags, result, envVars);
-
-            logger.println("[Notifer] Sending notification to topic: " + topic);
-
             try {
-                NotiferClient client = new NotiferClient(token);
-                NotiferClient.NotiferResponse response = client.send(topic, message, title, priority, tags);
-
-                logger.println("[Notifer] Notification sent successfully. ID: " + response.getId());
-                return response;
-
+                NotiferClient.NotiferResponse response = BuildNotification.send(
+                        getContext().get(Run.class),
+                        getContext().get(EnvVars.class),
+                        listener,
+                        step.credentialsId,
+                        step.topic,
+                        step.message,
+                        step.title,
+                        step.priority,
+                        step.tags);
+                Map<String, Object> result = new LinkedHashMap<>();
+                result.put("id", response.getId());
+                result.put("topic", response.getTopic());
+                result.put("priority", response.getPriority());
+                return result;
             } catch (NotiferClient.NotiferException e) {
                 String errorMessage = "[Notifer] Failed to send notification: " + e.getMessage();
-
                 if (step.failOnError) {
-                    throw new RuntimeException(errorMessage, e);
-                } else {
-                    logger.println(errorMessage);
-                    return null;
+                    throw new AbortException(errorMessage);
                 }
+                listener.getLogger().println(errorMessage);
+                return null;
             }
-        }
-
-        private String getTokenFromCredentials(String credentialsId, Item item) {
-            StringCredentials credentials = CredentialsMatchers.firstOrNull(
-                    CredentialsProvider.lookupCredentials(
-                            StringCredentials.class,
-                            item,
-                            item instanceof hudson.model.Queue.Task
-                                    ? ((hudson.model.Queue.Task) item).getDefaultAuthentication()
-                                    : ACL.SYSTEM,
-                            Collections.emptyList()
-                    ),
-                    CredentialsMatchers.withId(credentialsId)
-            );
-
-            return credentials != null ? credentials.getSecret().getPlainText() : null;
-        }
-
-        @SuppressFBWarnings(value = "VA_FORMAT_STRING_USES_NEWLINE",
-                justification = "Intentional \\n for notification message format, not console output")
-        private String buildDefaultMessage(Run<?, ?> run, Result result) {
-            String jobName = run.getParent().getFullDisplayName();
-            int buildNumber = run.getNumber();
-            String status = result != null ? result.toString() : "RUNNING";
-            String url = Jenkins.get().getRootUrl() + run.getUrl();
-
-            return String.format("Build #%d %s\nJob: %s\nDetails: %s",
-                    buildNumber, status, jobName, url);
-        }
-
-        private String buildDefaultTitle(Run<?, ?> run, Result result) {
-            String jobName = run.getParent().getDisplayName();
-            String status = result != null ? result.toString() : "RUNNING";
-            return String.format("[%s] %s #%d", status, jobName, run.getNumber());
-        }
-
-        private int getPriorityForResult(Result result) {
-            if (result == null || result == Result.SUCCESS) {
-                return 2; // Low priority for success
-            }
-            if (result == Result.UNSTABLE) {
-                return 3; // Medium for unstable
-            }
-            if (result == Result.FAILURE) {
-                return 5; // High for failure
-            }
-            return 3;
-        }
-
-        private List<String> parseTags(String tagsString, Result result, EnvVars envVars) {
-            List<String> tagList = new ArrayList<>();
-
-            // Add result as tag
-            if (result != null) {
-                tagList.add(result.toString().toLowerCase());
-            }
-
-            // Add jenkins tag
-            tagList.add("jenkins");
-
-            // Parse custom tags
-            if (tagsString != null && !tagsString.isEmpty()) {
-                String expanded = envVars.expand(tagsString);
-                String[] parts = expanded.split("[,\\s]+");
-                for (String part : parts) {
-                    String trimmed = part.trim();
-                    if (!trimmed.isEmpty() && tagList.size() < 5) {
-                        tagList.add(trimmed);
-                    }
-                }
-            }
-
-            // Limit to 5 tags
-            if (tagList.size() > 5) {
-                tagList = tagList.subList(0, 5);
-            }
-
-            return tagList;
         }
     }
 
@@ -339,14 +230,7 @@ public class NotiferStep extends Step implements Serializable {
          */
         @POST
         public ListBoxModel doFillPriorityItems() {
-            ListBoxModel items = new ListBoxModel();
-            items.add("Auto (based on result)", "0");
-            items.add("1 - Minimum", "1");
-            items.add("2 - Low", "2");
-            items.add("3 - Default", "3");
-            items.add("4 - High", "4");
-            items.add("5 - Maximum", "5");
-            return items;
+            return BuildNotification.priorityItems();
         }
 
         /**
@@ -374,8 +258,8 @@ public class NotiferStep extends Step implements Serializable {
                     .includeEmptyValue()
                     .includeMatchingAs(
                             item instanceof hudson.model.Queue.Task
-                                    ? ((hudson.model.Queue.Task) item).getDefaultAuthentication()
-                                    : ACL.SYSTEM,
+                                    ? ((hudson.model.Queue.Task) item).getDefaultAuthentication2()
+                                    : ACL.SYSTEM2,
                             item,
                             StringCredentials.class,
                             Collections.emptyList(),
